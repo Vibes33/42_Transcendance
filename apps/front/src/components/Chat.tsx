@@ -460,3 +460,141 @@ const GamepadIcon = () => (
     <path d="M6 9h12a4 4 0 0 1 3.9 4.9l-.7 3A2.5 2.5 0 0 1 16.8 18l-2-2H9.2l-2 2a2.5 2.5 0 0 1-4.4-1.1l-.7-3A4 4 0 0 1 6 9zM8 11.5v3M6.5 13h3M15.5 12.5h.01M17.5 14.5h.01" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
+
+// --- Panneau de chat d'une partie de groupe ---------------------------------------------
+
+/** Réactions en un clic : pendant un jeu chronométré, personne n'a le temps d'écrire. */
+const REACTIONS = ["GG", "Bien joué", "Trop dur", "Allez !"];
+
+/**
+ * Chat du groupe sous le classement en direct d'une partie de groupe : replié par défaut (dernier
+ * message et non-lus), déplié avec les messages, des réactions et un champ de texte. C'est le même
+ * chat que celui du tiroir d'amis. Absent des jeux qui ont leur propre chat ou dont il fausserait la
+ * partie (Fais-moi deviner, Codenames : ils n'affichent pas la colonne de droite).
+ */
+export function GroupChatPanel() {
+  const t = useT();
+  const me = useMe();
+  const myId = me.profile?.userId ?? "";
+  const convo = me.group ? "group:" + me.group.id : null;
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const list = useRef<HTMLOListElement>(null);
+  const sys = useSystemText();
+  const chat = useChat(me.isUser && !!convo);
+  const q = useQuery({ queryKey: keys.thread(convo ?? ""), queryFn: () => get<ChatThread>(`/api/social/chat/thread?c=${encodeURIComponent(convo!)}`), enabled: !!convo });
+  const unread = chat.data?.find((c) => c.id === convo)?.unread ?? 0;
+  const messages = q.data?.messages ?? [];
+  const last = messages[messages.length - 1];
+  const name = (id: string) => (id === myId ? me.pseudo : me.group?.members.find((m) => m.userId === id)?.pseudo) ?? t("Un joueur");
+
+  // Pas de notification pour ce chat tant qu'il est à l'écran
+  useEffect(() => {
+    useUi.setState({ inGameChat: convo });
+    return () => useUi.setState({ inGameChat: null });
+  }, [convo]);
+
+  // Déplié : lu au fur et à mesure, et défilé vers le dernier message
+  useEffect(() => {
+    if (!open || !convo || !last) return;
+    post("/api/social/chat/read", { c: convo, upTo: last.id })
+      .then(() => queryClient.invalidateQueries({ queryKey: keys.chat }))
+      .catch(() => {});
+  }, [open, last?.id]);
+  useLayoutEffect(() => {
+    const el = list.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [open, last?.id]);
+
+  if (!convo) return null;
+
+  const send = async (body: string) => {
+    const v = body.trim();
+    if (!v) return;
+    setText("");
+    await post("/api/social/chat/send", { c: convo, text: v }).catch(() => setText(v));
+    await queryClient.invalidateQueries({ queryKey: keys.thread(convo) });
+  };
+
+  const preview = last && last.kind !== "invite" ? (last.kind === "system" ? sys(last, name) : `${name(last.from ?? "")} : ${last.text}`) : null;
+
+  return (
+    <section aria-label={t("Chat du groupe")} className="flex flex-col bg-surf cut-sm border border-line" style={{ borderColor: open ? "var(--acc)" : undefined }}>
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="flex items-center gap-2.5 h-11 px-3 border-0 bg-transparent text-ink cursor-pointer text-left">
+        <ChatIcon />
+        <span className="flex-auto font-d font-bold text-[13px] uppercase tracking-[0.04em]">{t("Chat du groupe")}</span>
+        {!open && unread > 0 && (
+          <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-acc text-on-acc text-[11.5px] font-bold flex items-center justify-center" aria-label={t("{n} messages non lus", { n: unread })}>
+            {unread}
+          </span>
+        )}
+        <span aria-hidden="true" className="text-mut text-xs" style={{ transform: open ? "rotate(180deg)" : "none" }}>
+          ▲
+        </span>
+      </button>
+      {!open && preview && <span className="px-3 pb-2.5 -mt-1 text-[12px] text-mut truncate">{preview}</span>}
+      {open && (
+        <>
+          <ol ref={list} aria-live="polite" className="flex flex-col gap-1.5 m-0 px-3 py-2 list-none h-[170px] overflow-y-auto scroll border-t border-line">
+            {messages.length === 0 && <li className="self-center text-[12.5px] text-mut text-center py-4">{t("Lance la discussion avec ton groupe.")}</li>}
+            {messages.slice(-40).map((m, i, all) => {
+              const mine = m.from === myId;
+              if (m.kind === "system")
+                return (
+                  <li key={m.id} className="self-center text-[11.5px] text-mut text-center">
+                    {sys(m, name)}
+                  </li>
+                );
+              if (m.kind !== "text") return null;
+              return (
+                <li key={m.id} className={`flex flex-col max-w-[88%] ${mine ? "self-end items-end" : "self-start items-start"}`}>
+                  {!mine && all[i - 1]?.from !== m.from && <span className="text-[11px] font-bold text-mut">{name(m.from ?? "")}</span>}
+                  <span className="px-2.5 py-1.5 cut-sm text-[13px] leading-snug break-words" style={{ background: mine ? "color-mix(in srgb, var(--acc) 22%, var(--surf2))" : "var(--surf2)" }}>
+                    {m.text}
+                  </span>
+                </li>
+              );
+            })}
+          </ol>
+          <div className="flex flex-wrap gap-1.5 px-3 pt-1 pb-2">
+            {REACTIONS.map((r) => (
+              <button key={r} type="button" onClick={() => send(t(r))} className="h-8 px-2.5 border-0 bg-surf2 text-ink cut-sm cursor-pointer text-[12px] font-bold">
+                {t(r)}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-1.5 px-3 pb-3">
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              onKeyDown={(e) => {
+                // Les touches du chat ne doivent pas piloter le jeu
+                e.stopPropagation();
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  send(text);
+                }
+              }}
+              maxLength={500}
+              placeholder={t("Écris un message…")}
+              aria-label={t("Message au groupe")}
+              autoComplete="off"
+              className="flex-auto min-w-0 h-10 px-3 border border-line outline-none bg-bg text-ink text-[13.5px] focus:border-acc"
+            />
+            <button type="button" onClick={() => send(text)} aria-label={t("Envoyer")} className="shrink-0 w-11 h-10 border-0 bg-acc text-on-acc para cursor-pointer font-d font-bold text-sm">
+              ➤
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+const ChatIcon = () => (
+  <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" className="text-acc shrink-0">
+    <path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
+  </svg>
+);
+

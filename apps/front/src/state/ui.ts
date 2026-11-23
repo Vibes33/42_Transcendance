@@ -16,6 +16,8 @@ interface UiState {
   friendsOpen: boolean;
   /** Conversation du chat ouverte dans le tiroir d'amis. */
   chat: string | null;
+  /** Conversation affichée dans le panneau de chat d'une partie de groupe. */
+  inGameChat: string | null;
   login: LoginReason | null;
   needGroup: NeedGroup;
   toasts: Toast[];
@@ -36,6 +38,7 @@ let next = 1;
 export const useUi = create<UiState>((set, get) => ({
   friendsOpen: false,
   chat: null,
+  inGameChat: null,
   login: null,
   needGroup: null,
   toasts: [],

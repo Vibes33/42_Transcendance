@@ -111,7 +111,7 @@ function onNotify(event: string, data: Record<string, any>) {
       useLive.setState({ typing });
       // Message d'un autre, conversation pas sous les yeux : une notification pour l'ouvrir
       const mine = m.from && m.from === queryClient.getQueryData<{ userId?: string }>(keys.profile)?.userId;
-      if (!mine && m.kind !== "system" && !(ui.friendsOpen && ui.chat === m.convo))
+      if (!mine && m.kind !== "system" && !(ui.friendsOpen && ui.chat === m.convo) && ui.inGameChat !== m.convo)
         ui.toast(m.kind === "invite" ? t("Invitation à jouer reçue") : t("Nouveau message"), "info", { label: t("Lire"), run: () => ui.openChat(m.convo) });
       break;
     }

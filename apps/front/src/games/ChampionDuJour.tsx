@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ATTRIBUTE_LABELS, CHIBI_BY_KEY, LITE_BY_ID, squareImg, type ChampionAttributes } from "@loltr/content/lite";
 import { CDJ_MAX_MS, CDJ_MAX_TRIES } from "@loltr/shared";
 import { AnswerInput, EndDialog, GameBar, modeSub, pointsLabel, pointsText, useChampionOptions } from "../components/game";
@@ -25,6 +25,12 @@ const BG: Record<Code, string> = { g: "var(--cell-ok)", p: "var(--part)", r: "va
 const GLYPH: Record<Code, string> = { g: "✓", p: "≈", r: "✕", u: "↑", d: "↓" };
 const WORD: Record<Code, string> = { g: "correct", p: "partiel", r: "incorrect", u: "le champion est sorti plus tard", d: "le champion est sorti plus tôt" };
 
+/** Retournement des cases d'un essai : une toutes les 0,22 s, 0,45 s chacune (classe `flip`). */
+const FLIP_STEP_MS = 220;
+const FLIP_MS = 450;
+/** La fenêtre de fin attend que la dernière case soit retournée, puis une courte pause. */
+const END_AFTER_FLIP_MS = (COLS.length - 1) * FLIP_STEP_MS + FLIP_MS + 600;
+
 function values(a: ChampionAttributes, lang: "fr" | "en"): string[] {
   const L = ATTRIBUTE_LABELS;
   return [
@@ -48,6 +54,9 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
   const [fresh, setFresh] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Fin de partie sur un essai qui vient d'être joué : la fenêtre attend la fin du retournement
+  const justGuessed = useRef(false);
+  const [endReady, setEndReady] = useState(false);
   const options = useChampionOptions(namesLang, (id) => !!LITE_BY_ID[id]?.attributes);
   const exclude = useMemo(() => new Set(pub.guesses.map((g) => g.champion)), [pub.guesses]);
 
@@ -61,6 +70,7 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
     if (busy) return;
     setBusy(true);
     setError("");
+    justGuessed.current = true;
     const res = await act({ type: "guess", ...a }).catch((e) => {
       setError((e as Error).message);
       return null;
@@ -72,7 +82,14 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
   const target = (round.reveal as { target?: string } | null)?.target ?? null;
   const tc = target ? LITE_BY_ID[target] : null;
   const chibi = target ? CHIBI_BY_KEY[target] : null;
-  const showEnd = round.over;
+  useEffect(() => {
+    if (!round.over) return;
+    // Partie déjà finie (page rechargée, temps écoulé) : tout de suite ; sinon après les cases
+    if (!justGuessed.current) return setEndReady(true);
+    const id = setTimeout(() => setEndReady(true), END_AFTER_FLIP_MS);
+    return () => clearTimeout(id);
+  }, [round.over]);
+  const showEnd = round.over && endReady;
   const leftMs = Math.max(0, pub.deadline - now);
   const rows = [...pub.guesses].reverse();
 
@@ -126,7 +143,7 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
                           role="cell"
                           aria-label={`${t(COLS[i])} : ${vals[i]}, ${t(WORD[code])}`}
                           className={`relative flex items-center justify-center p-1 box-border overflow-hidden cut-sm text-white font-bold leading-[1.15] text-center ${isFresh ? "flip" : ""}`}
-                          style={{ height: tile, background: BG[code], fontSize: cellFont, overflowWrap: "anywhere", animationDelay: isFresh ? `${i * 0.22}s` : "0s" }}
+                          style={{ height: tile, background: BG[code], fontSize: cellFont, overflowWrap: "anywhere", animationDelay: isFresh ? `${(i * FLIP_STEP_MS) / 1000}s` : "0s" }}
                         >
                           {(code === "u" || code === "d") && (
                             <svg viewBox="0 0 24 24" aria-hidden="true" className="absolute inset-1.5 opacity-[.28]" style={{ width: "calc(100% - 12px)", height: "calc(100% - 12px)", transform: code === "d" ? "rotate(180deg)" : "none" }}>

@@ -4,6 +4,7 @@ import type { GameKey, LiveSession, RoundState } from "@loltr/shared";
 import { get, post } from "../api/client";
 import { keys, queryClient } from "../api/queries";
 import { LiveRanking, type GameFlow } from "../components/game";
+import { GroupChatPanel } from "../components/Chat";
 import { Tutorial, markTutorial } from "../components/Tutorial";
 import { Btn, Dialog } from "../components/ui";
 import { GAME_UI } from "../games";
@@ -19,6 +20,9 @@ import { StreamCard } from "./Stream";
 // auprès du service jeux, affiche le jeu et enchaîne. En groupe, la suite est pilotée par le temps réel.
 
 type Ctx = "defi" | "classique" | "streamer";
+
+/** Délai minimal entre la fin de ma manche et le récap de groupe (fin de l'animation du jeu). */
+const RECAP_DELAY_MS = 2500;
 
 /** Une autre partie (nouvelle session de groupe, autre jeu) repart d'une page neuve, sans état de la précédente. */
 export function Partie() {
@@ -127,9 +131,24 @@ function PartiePage() {
 
   // En groupe : tout le monde a fini → récapitulatif ; jeu suivant lancé → nouvelle manche. Un
   // tutoriel en cours n'est pas interrompu : le récap s'affiche quand il se termine.
+  // Ma manche vient de finir : on laisse le temps de voir la fin (cases de Champion du jour qui se
+  // retournent) avant de passer au récap
+  const overAt = useRef(0);
+  useEffect(() => {
+    if (round?.over) overAt.current ||= Date.now();
+    else overAt.current = 0;
+  }, [round?.id, round?.over]);
   useEffect(() => {
     if (!session || session.kind !== "group" || tutorial) return;
-    if (session.phase === "recap" || session.phase === "done") nav(`/recap?session=${session.id}`);
+    if (session.phase !== "recap" && session.phase !== "done") return;
+    const go = () => void nav(`/recap?session=${session.id}`);
+    const wait = overAt.current ? overAt.current + RECAP_DELAY_MS - Date.now() : 0;
+    if (wait <= 0) {
+      go();
+      return;
+    }
+    const id = setTimeout(go, wait);
+    return () => clearTimeout(id);
   }, [session?.phase, session?.index, tutorial]);
 
   const act = useCallback(
@@ -226,7 +245,12 @@ function PartiePage() {
             }
           : undefined,
       extra: session?.kind === "stream" && round?.over ? <StreamCard sessionId={session.id} /> : undefined,
-      side: session ? <LiveRanking game={game} members={session.members} index={session.index} progress={live.progress} meId={me.profile?.userId} /> : null
+      side: session ? (
+        <div className="shrink basis-[340px] min-w-[280px] self-start flex flex-col gap-2.5">
+          <LiveRanking game={game} members={session.members} index={session.index} progress={live.progress} meId={me.profile?.userId} />
+          {session.kind === "group" && <GroupChatPanel />}
+        </div>
+      ) : null
     };
   }, [game, session, live.progress, round?.over, rank, ctx, isStreamer, me.profile?.userId, daily]);
 
