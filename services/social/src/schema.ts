@@ -47,3 +47,25 @@ export const groupMembers = sqliteTable(
   },
   (t) => [primaryKey({ columns: [t.groupId, t.userId] }), index("gm_user").on(t.userId)]
 );
+
+/** Messages du chat : conversations « dm:<a>:<b> » (amis) et « group:<id> ». Historique conservé. */
+export const messages = sqliteTable(
+  "messages",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    convo: text("convo").notNull(),
+    sender: text("sender"),
+    kind: text("kind", { enum: ["text", "invite", "system"] }).notNull(),
+    text: text("text").notNull(),
+    data: text("data", { mode: "json" }).$type<Record<string, unknown> | null>(),
+    at: integer("at").notNull()
+  },
+  (t) => [index("messages_convo").on(t.convo, t.id)]
+);
+
+/** Dernier message lu par un joueur dans une conversation (non-lus, accusés de lecture). */
+export const chatReads = sqliteTable(
+  "chat_reads",
+  { userId: text("user_id").notNull(), convo: text("convo").notNull(), upTo: integer("up_to").notNull() },
+  (t) => [primaryKey({ columns: [t.userId, t.convo] })]
+);

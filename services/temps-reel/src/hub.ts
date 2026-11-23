@@ -47,6 +47,8 @@ export interface HubDeps {
   owns: (userId: string, item: string) => Promise<boolean>;
   /** Défi du jour d'un joueur (service jeux) : à faire, en cours, fini ou clos, et son mode. */
   daily: (userId: string) => Promise<{ status: "todo" | "running" | "done" | "closed"; mode: "solo" | "groupe" | null }>;
+  /** Partie de groupe lancée : notification dans le chat du groupe (service social). */
+  announce?: (groupId: string, by: string, context: "defi" | "classique", game: GameKey | null) => Promise<void>;
   now?: () => number;
   /** Délai avant de considérer un joueur comme déconnecté (il peut recharger sa page). */
   graceMs?: number;
@@ -169,6 +171,23 @@ export class Hub {
     for (const u of new Set(userIds)) this.send(u, { type: "notify", event, data });
   }
 
+  /**
+   * « En train d'écrire » dans le chat : relayé aux autres participants (l'ami d'une conversation
+   * privée, les membres du groupe), seulement si `userId` en fait bien partie.
+   */
+  async typing(userId: string, convo: string) {
+    let to: string[] = [];
+    if (convo.startsWith("dm:")) {
+      const [, a, b] = convo.split(":");
+      const other = a === userId ? b : b === userId ? a : null;
+      if (other && (await this.deps.friendsOf(userId).catch(() => [] as string[])).includes(other)) to = [other];
+    } else if (convo.startsWith("group:")) {
+      const g = await this.deps.groupOf(userId).catch(() => null);
+      if (g && "group:" + g.id === convo) to = g.members.filter((m) => m !== userId);
+    }
+    this.notify(to, "chat.typing", { convo, from: userId });
+  }
+
   // --- Sessions --------------------------------------------------------------------------
 
   private async save(s: Internal) {
@@ -283,6 +302,7 @@ export class Hub {
     await this.deps.store.set("rt:group:" + g!.id, s.id, SESSION_TTL);
     for (const m of s.members) await this.deps.store.set(memberKey("group", m.userId), s.id, SESSION_TTL);
     this.broadcast(s);
+    await this.deps.announce?.(g!.id, leader, context, context === "classique" ? (game ?? null) : null).catch(() => {});
     return this.view(s);
   }
 

@@ -1,5 +1,6 @@
 import { useQuery, useQueryClient, QueryClient } from "@tanstack/react-query";
 import type {
+  ChatConversation,
   DailyState,
   FriendEntry,
   FriendRequest,
@@ -35,7 +36,9 @@ export const keys = {
   group: ["group"] as const,
   stats: ["stats"] as const,
   live: ["live-session"] as const,
-  round: (id: string) => ["round", id] as const
+  round: (id: string) => ["round", id] as const,
+  chat: ["chat"] as const,
+  thread: (convo: string) => ["chat-thread", convo] as const
 };
 
 export interface ClassementMe {
@@ -124,6 +127,9 @@ export const useInventory = (enabled: boolean) =>
 export const useFriends = (enabled: boolean) => useQuery({ queryKey: keys.friends, queryFn: () => get<FriendsData>("/api/social/friends"), enabled });
 
 export const useGroup = (enabled: boolean) => useQuery({ queryKey: keys.group, queryFn: () => get<GroupInfo | null>("/api/social/group"), enabled });
+
+/** Conversations du chat (chat du groupe, messages privés) et non-lus. */
+export const useChat = (enabled: boolean) => useQuery({ queryKey: keys.chat, queryFn: () => get<ChatConversation[]>("/api/social/chat"), enabled });
 
 export const useStats = (enabled: boolean) => useQuery({ queryKey: keys.stats, queryFn: () => get<StatsData>("/api/jeux/stats"), enabled });
 

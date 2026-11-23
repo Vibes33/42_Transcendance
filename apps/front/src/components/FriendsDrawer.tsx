@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import type { FriendEntry } from "@loltr/shared";
 import { del, post } from "../api/client";
-import { keys, useFriends, useInvalidate } from "../api/queries";
+import { keys, useChat, useFriends, useInvalidate } from "../api/queries";
 import { useT } from "../i18n";
 import { avatarOf } from "../lib/chibi";
 import { useMe } from "../state/app";
@@ -9,6 +9,7 @@ import { useLive } from "../state/live";
 import { useUi } from "../state/ui";
 import { Crown, Close } from "./icons";
 import { CloseBtn } from "./ui";
+import { ChatList, ChatThreadView } from "./Chat";
 
 // Tiroir d'amis façon client de jeu : groupe (6 joueurs), amis en ligne puis hors ligne,
 // demandes d'ami (à accepter), blocage et signalement, ajout par pseudo ou pseudo#tag.
@@ -35,19 +36,27 @@ export function FriendsDrawer() {
   const [msg, setMsg] = useState<{ text: string; ok: boolean } | null>(null);
   const [menu, setMenu] = useState<string | null>(null);
   const [reporting, setReporting] = useState<FriendEntry | null>(null);
+  const [tab, setTab] = useState<"amis" | "messages">("amis");
+  const chat = useChat(me.isUser);
+  const unread = (chat.data ?? []).reduce((n, c) => n + c.unread, 0);
+  const dmOf = (id: string) => "dm:" + [me.profile?.userId ?? "", id].sort().join(":");
 
   // Échap ferme ce qui est ouvert par-dessus (signalement, menu d'un ami), sinon le tiroir, où que
   // soit le focus : à l'ouverture, il est resté sur le bouton du header
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
+      // Une fenêtre ouverte par-dessus le tiroir (fiche d'un joueur) se ferme seule
+      if (document.querySelectorAll('[aria-modal="true"]').length > 1 && !reporting) return;
       if (reporting) setReporting(null);
       else if (menu) setMenu(null);
+      else if (ui.chat) ui.openChat(null);
       else ui.setFriends(false);
     };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [menu, reporting]);
+    // En capture : le tiroir voit Échap avant la fiche d'un joueur, qui se ferme ensuite elle-même
+    document.addEventListener("keydown", onKey, true);
+    return () => document.removeEventListener("keydown", onKey, true);
+  }, [menu, reporting, ui.chat]);
 
   const run = async (fn: () => Promise<unknown>, after?: string) => {
     try {
@@ -105,6 +114,36 @@ export function FriendsDrawer() {
           </div>
           <CloseBtn onClick={() => ui.setFriends(false)} label={t("Fermer la liste d’amis")} />
         </div>
+        {!ui.chat && (
+          <div role="tablist" aria-label={t("Amis et messages")} className="flex gap-1.5 px-[22px] pb-3.5">
+            {(["amis", "messages"] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                role="tab"
+                aria-selected={tab === k}
+                onClick={() => setTab(k)}
+                className="flex items-center gap-2 h-9 px-5 border-0 para cursor-pointer font-bold text-[13.5px]"
+                style={{ background: tab === k ? "var(--acc)" : "var(--surf2)", color: tab === k ? "var(--on-acc)" : "var(--ink)" }}
+              >
+                {k === "amis" ? t("Amis") : t("Messages")}
+                {k === "messages" && unread > 0 && (
+                  <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[11px] font-bold flex items-center justify-center" style={{ background: tab === k ? "var(--on-acc)" : "var(--acc)", color: tab === k ? "var(--acc)" : "var(--on-acc)" }}>
+                    {unread}
+                  </span>
+                )}
+              </button>
+            ))}
+          </div>
+        )}
+        {ui.chat ? (
+          <ChatThreadView convo={ui.chat} onReport={setReporting} />
+        ) : tab === "messages" ? (
+          <div className="flex-auto min-h-0 overflow-y-auto scroll px-[22px] pt-0.5 pb-[26px]">
+            <ChatList />
+          </div>
+        ) : (
+          <>
 
         <div className="flex-auto min-h-0 overflow-y-auto scroll flex flex-col gap-5 px-[22px] pt-0.5 pb-[26px]">
           {invites.length > 0 && (
@@ -150,9 +189,16 @@ export function FriendsDrawer() {
                     <span className="font-d font-bold text-lg uppercase">
                       {t("Mon groupe")} <span className="text-acc">{group.members.filter((m) => m.status === "member").length}/6</span>
                     </span>
-                    <SmallBtn surf onClick={() => run(() => post("/api/social/group/leave"))}>
-                      {t("Quitter")}
-                    </SmallBtn>
+                    <span className="flex gap-1.5">
+                      {group.members.filter((m) => m.status === "member").length > 1 && (
+                        <SmallBtn acc onClick={() => ui.openChat("group:" + group.id)}>
+                          {t("Chat")}
+                        </SmallBtn>
+                      )}
+                      <SmallBtn surf onClick={() => run(() => post("/api/social/group/leave"))}>
+                        {t("Quitter")}
+                      </SmallBtn>
+                    </span>
                   </div>
                   <div role="list" className="flex flex-col gap-1.5">
                     {[...group.members].sort((a, b) => Number(b.userId === myId) - Number(a.userId === myId)).map((m) => {
@@ -206,6 +252,7 @@ export function FriendsDrawer() {
               .filter((f) => !inGroupIds.has(f.userId))
               .map((f) => (
                 <FriendRow key={f.userId} f={f} note={noteOf(f)} open={menu === f.userId} onMenu={() => setMenu(menu === f.userId ? null : f.userId)} onAction={run} onReport={() => setReporting(f)}>
+                  <MessageBtn name={f.pseudo} onClick={() => ui.openChat(dmOf(f.userId))} />
                   {group && !full && (
                     <SmallBtn acc onClick={() => run(() => post("/api/social/group/invite", { userId: f.userId }))} aria-label={t("Inviter {name} dans le groupe", { name: f.pseudo })}>
                       {t("Inviter")}
@@ -220,7 +267,9 @@ export function FriendsDrawer() {
               {t("Hors ligne — {n}", { n: offline.length })}
             </span>
             {offline.map((f) => (
-              <FriendRow key={f.userId} f={f} note={noteOf(f)} open={menu === f.userId} onMenu={() => setMenu(menu === f.userId ? null : f.userId)} onAction={run} onReport={() => setReporting(f)} />
+              <FriendRow key={f.userId} f={f} note={noteOf(f)} open={menu === f.userId} onMenu={() => setMenu(menu === f.userId ? null : f.userId)} onAction={run} onReport={() => setReporting(f)}>
+                <MessageBtn name={f.pseudo} onClick={() => ui.openChat(dmOf(f.userId))} />
+              </FriendRow>
             ))}
           </section>
 
@@ -296,10 +345,24 @@ export function FriendsDrawer() {
           )}
           {me.tag && <span className="text-[12.5px] text-mut">{t("Ton identifiant : {id}", { id: `${me.pseudo}#${me.tag}` })}</span>}
         </div>
+          </>
+        )}
 
         {reporting && <ReportDialog friend={reporting} onClose={() => setReporting(null)} onDone={(text) => setMsg({ text, ok: true })} />}
       </aside>
     </div>
+  );
+}
+
+/** Écrire à un ami (ouvre la conversation privée). */
+function MessageBtn({ name, onClick }: { name: string; onClick: () => void }) {
+  const t = useT();
+  return (
+    <button type="button" onClick={onClick} aria-label={t("Écrire à {name}", { name })} title={t("Écrire à {name}", { name })} className="w-[34px] h-[34px] shrink-0 flex items-center justify-center p-0 border-0 bg-surf2 text-ink cut-sm cursor-pointer">
+      <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinejoin="round" />
+      </svg>
+    </button>
   );
 }
 

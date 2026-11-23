@@ -19,12 +19,21 @@ const app = createSocialApp({
 app.listen({ port: 3000, hostname: "0.0.0.0" });
 console.log("social prêt sur :3000");
 
-// Compte supprimé : amitiés, demandes, blocages et groupe effacés.
+// Compte supprimé : amitiés, demandes, blocages et groupe effacés. Parties lancées et défis
+// terminés : notification dans le chat du groupe.
 consume(createRedis(), {
-  streams: [STREAMS.user],
+  streams: [STREAMS.user, STREAMS.social, STREAMS.defi],
   group: "social",
   consumer: "social-1",
   handler: async (ev) => {
     if (ev.type === "user.deleted") await app.forget((ev.data as EventMap["user.deleted"]).userId);
+    else if (ev.type === "group.game") {
+      const d = ev.data as EventMap["group.game"];
+      await app.systemMessage(d.groupId, "chat.game", { by: d.by, context: d.context, game: d.game });
+    } else if (ev.type === "defi.completed") {
+      const d = ev.data as EventMap["defi.completed"];
+      const gid = d.kind === "guest" ? null : app.groupIdOf(d.userId);
+      if (gid) await app.systemMessage(gid, "chat.defi", { by: d.userId });
+    }
   }
 }).catch((e) => console.error("consommateur social arrêté", e));

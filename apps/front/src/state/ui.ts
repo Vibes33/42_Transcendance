@@ -14,12 +14,16 @@ export interface Toast {
 
 interface UiState {
   friendsOpen: boolean;
+  /** Conversation du chat ouverte dans le tiroir d'amis. */
+  chat: string | null;
   login: LoginReason | null;
   needGroup: NeedGroup;
   toasts: Toast[];
   /** Navigation du routeur, utilisable hors des composants (notifications). */
   go: (path: string) => void;
   setFriends: (open: boolean) => void;
+  /** Ouvre le tiroir sur une conversation (null : revient à la liste). */
+  openChat: (convo: string | null) => void;
   askLogin: (reason: LoginReason) => void;
   closeLogin: () => void;
   setNeedGroup: (n: NeedGroup) => void;
@@ -31,11 +35,13 @@ let next = 1;
 
 export const useUi = create<UiState>((set, get) => ({
   friendsOpen: false,
+  chat: null,
   login: null,
   needGroup: null,
   toasts: [],
   go: (path) => location.assign(path),
-  setFriends: (friendsOpen) => set({ friendsOpen }),
+  setFriends: (friendsOpen) => set(friendsOpen ? { friendsOpen } : { friendsOpen, chat: null }),
+  openChat: (chat) => set(chat ? { chat, friendsOpen: true } : { chat: null }),
   askLogin: (login) => set({ login, friendsOpen: false }),
   closeLogin: () => set({ login: null }),
   setNeedGroup: (needGroup) => set({ needGroup }),

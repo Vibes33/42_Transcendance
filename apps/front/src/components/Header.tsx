@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { SITE_LANGS, type SiteLang } from "@loltr/shared";
 import { patch } from "../api/client";
-import { actions, queryClient, useFriends } from "../api/queries";
+import { actions, queryClient, useChat, useFriends } from "../api/queries";
 import { fmt, useLang, useT } from "../i18n";
 import { refreshMe, toggleMode, useMe, useTheme } from "../state/app";
 import { disconnectLive, useLive } from "../state/live";
@@ -19,6 +19,8 @@ export function Header() {
   const nav = useNavigate();
   const ui = useUi();
   const friends = useFriends(me.isUser);
+  // Messages non lus du chat : pastille sur le bouton des amis
+  const unread = (useChat(me.isUser).data ?? []).reduce((n, c) => n + c.unread, 0);
   const presence = useLive((s) => s.presence);
 
   const onlineCount = (friends.data?.friends ?? []).filter((f) => (presence[f.userId]?.state ?? f.presence) !== "offline").length;
@@ -86,7 +88,7 @@ export function Header() {
             <button
               type="button"
               onClick={() => ui.setFriends(!ui.friendsOpen)}
-              aria-label={me.inGroup ? t("Amis et groupe : {n} joueurs dans ton groupe", { n: groupCount }) : t("Amis : {n} en ligne", { n: onlineCount })}
+              aria-label={(me.inGroup ? t("Amis et groupe : {n} joueurs dans ton groupe", { n: groupCount }) : t("Amis : {n} en ligne", { n: onlineCount })) + (unread ? " · " + t("{n} messages non lus", { n: unread }) : "")}
               aria-expanded={ui.friendsOpen}
               data-tuto="friends"
               className="relative flex items-center justify-center gap-1.5 h-11 min-w-11 border-0 cut-sm cursor-pointer font-d font-bold text-[15px]"
@@ -102,6 +104,11 @@ export function Header() {
               ) : (
                 <span aria-hidden="true" className="absolute top-1 right-1 min-w-4 h-4 box-border flex items-center justify-center px-1 rounded-lg bg-ok text-white font-b text-[10.5px] font-bold">
                   {onlineCount}
+                </span>
+              )}
+              {unread > 0 && (
+                <span aria-hidden="true" className="absolute -top-1.5 -left-1.5 min-w-[18px] h-[18px] box-border flex items-center justify-center px-1 rounded-full font-b text-[10.5px] font-bold" style={{ background: "var(--danger)", color: "#fff" }}>
+                  {unread > 9 ? "9+" : unread}
                 </span>
               )}
             </button>

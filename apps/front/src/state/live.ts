@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { GameKey, LiveMember, LiveSession, PresenceState, WsClientMessage, WsServerMessage } from "@loltr/shared";
+import type { ChatMessage, GameKey, LiveMember, LiveSession, PresenceState, WsClientMessage, WsServerMessage } from "@loltr/shared";
 import { CARD_BY_KEY } from "../lib/games";
 import { keys, queryClient } from "../api/queries";
 import { t } from "../i18n";
@@ -14,6 +14,8 @@ interface LiveState {
   /** Avancement des joueurs de la session, mis à jour sans recharger toute la session. */
   progress: Record<string, LiveMember["progress"]>;
   presence: Record<string, { state: PresenceState; note: string }>;
+  /** « En train d'écrire » par conversation : qui, et jusqu'à quand (heure locale). */
+  typing: Record<string, { from: string; until: number }>;
   setSession: (s: LiveSession | null) => void;
 }
 
@@ -22,6 +24,7 @@ export const useLive = create<LiveState>((set) => ({
   session: null,
   progress: {},
   presence: {},
+  typing: {},
   setSession: (session) => set({ session, progress: {} })
 }));
 
@@ -98,6 +101,26 @@ function onNotify(event: string, data: Record<string, any>) {
     case "round.finished":
       queryClient.invalidateQueries({ queryKey: keys.daily });
       break;
+    case "chat.message": {
+      const m = data.message as ChatMessage;
+      queryClient.invalidateQueries({ queryKey: keys.chat });
+      queryClient.invalidateQueries({ queryKey: keys.thread(m.convo) });
+      // Il a envoyé son message : il n'écrit plus
+      const typing = { ...useLive.getState().typing };
+      if (typing[m.convo]?.from === m.from) delete typing[m.convo];
+      useLive.setState({ typing });
+      // Message d'un autre, conversation pas sous les yeux : une notification pour l'ouvrir
+      const mine = m.from && m.from === queryClient.getQueryData<{ userId?: string }>(keys.profile)?.userId;
+      if (!mine && m.kind !== "system" && !(ui.friendsOpen && ui.chat === m.convo))
+        ui.toast(m.kind === "invite" ? t("Invitation à jouer reçue") : t("Nouveau message"), "info", { label: t("Lire"), run: () => ui.openChat(m.convo) });
+      break;
+    }
+    case "chat.read":
+      queryClient.invalidateQueries({ queryKey: keys.thread(data.convo as string) });
+      break;
+    case "chat.typing":
+      useLive.setState({ typing: { ...useLive.getState().typing, [data.convo as string]: { from: data.from as string, until: Date.now() + 4000 } } });
+      break;
   }
 }
 
@@ -134,13 +157,18 @@ export function disconnectLive() {
   wanted = false;
   socket?.close();
   socket = null;
-  useLive.setState({ session: null, progress: {}, presence: {} });
+  useLive.setState({ session: null, progress: {}, presence: {}, typing: {} });
 }
 
 /** Présence affichée aux amis : en ligne, en partie (« En partie · Sorts éclair »), absent. */
 export function setPresence(state: "online" | "game" | "away", note = "") {
   lastPresence = { type: "presence", state, note };
   send(lastPresence);
+}
+
+/** « En train d'écrire » dans une conversation (le composant limite l'envoi à un toutes les 2,5 s). */
+export function sendTyping(convo: string) {
+  send({ type: "typing", convo });
 }
 
 /** Vue OBS / viewer non inscrit : suit une session de stream par son code. */

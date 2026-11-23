@@ -1,9 +1,9 @@
 import { Elysia, t } from "elysia";
-import { and, eq, or } from "drizzle-orm";
-import { GROUP_MAX, type FriendEntry, type FriendRequest, type GroupInfo, type PresenceState, type PublicPlayer } from "@loltr/shared";
+import { and, desc, eq, gt, isNull, lt, ne, or, sql } from "drizzle-orm";
+import { GROUP_MAX, type ChatConversation, type ChatKind, type ChatMessage, type ChatThread, type FriendEntry, type FriendRequest, type GroupInfo, type PresenceState, type PublicPlayer } from "@loltr/shared";
 import { callerPlugin, fail, health, internalGuard, requireAccount, type EventMap, type EventType } from "@loltr/shared/server";
 import type { Db } from "./db";
-import { blocks, friendRequests, friendships, groupMembers, groups, reports } from "./schema";
+import { blocks, chatReads, friendRequests, friendships, groupMembers, groups, messages, reports } from "./schema";
 
 export interface Presence {
   state: PresenceState;
@@ -106,6 +106,79 @@ export function createSocialApp(deps: SocialDeps) {
     await deps.publish("group.updated", { groupId: g.id, members: [u], leader: "", disbanded: true });
   }
 
+  /** Nouveau groupe dont `u` est le chef (création depuis le tiroir ou depuis une invitation du chat). */
+  async function createGroup(u: string): Promise<string> {
+    const id = crypto.randomUUID();
+    db.transaction((tx) => {
+      tx.insert(groups).values({ id, leader: u, createdAt: now() }).run();
+      tx.insert(groupMembers).values({ groupId: id, userId: u, status: "member", invitedBy: null, at: now() }).run();
+    });
+    await announceGroup(id);
+    return id;
+  }
+
+  // --- Chat : messages privés entre amis et chat du groupe -----------------------------------
+  const CHAT_PAGE = 50;
+  const CHAT_MAX = 500;
+  const dmId = (a: string, b: string) => {
+    const [x, y] = pair(a, b);
+    return `dm:${x}:${y}`;
+  };
+
+  /** Participants d'une conversation que `me` peut lire, et s'il peut y écrire ; null sinon. */
+  function convoAccess(convo: string, me: string): { members: string[]; peer: string | null; canWrite: boolean } | null {
+    if (convo.startsWith("dm:")) {
+      const [, a, b] = convo.split(":");
+      if (!a || !b || (a !== me && b !== me) || dmId(a, b) !== convo) return null;
+      // Entre amis seulement : un ami retiré ou bloqué ne peut plus écrire (l'historique reste lisible)
+      return { members: [a, b], peer: a === me ? b : a, canWrite: areFriends(a, b) && !isBlocked(a, b) };
+    }
+    if (convo.startsWith("group:")) {
+      const g = groupRaw(convo.slice(6));
+      const members = g ? g.members.filter((m) => m.status === "member").map((m) => m.userId) : [];
+      return members.includes(me) ? { members, peer: null, canWrite: true } : null;
+    }
+    return null;
+  }
+
+  const toMessage = (r: typeof messages.$inferSelect): ChatMessage => ({ id: r.id, convo: r.convo, from: r.sender, kind: r.kind, text: r.text, data: r.data ?? null, at: r.at });
+
+  function markRead(u: string, convo: string, upTo: number) {
+    db.insert(chatReads)
+      .values({ userId: u, convo, upTo })
+      .onConflictDoUpdate({ target: [chatReads.userId, chatReads.convo], set: { upTo: sql`max(${chatReads.upTo}, ${upTo})` } })
+      .run();
+  }
+
+  const readUpTo = (u: string, convo: string) => db.select({ v: chatReads.upTo }).from(chatReads).where(and(eq(chatReads.userId, u), eq(chatReads.convo, convo))).get()?.v ?? 0;
+
+  /** Messages des autres (et du site) pas encore lus. */
+  const unreadOf = (u: string, convo: string) =>
+    db
+      .select({ n: sql<number>`count(*)` })
+      .from(messages)
+      .where(and(eq(messages.convo, convo), gt(messages.id, readUpTo(u, convo)), or(isNull(messages.sender), ne(messages.sender, u))))
+      .get()?.n ?? 0;
+
+  /** Enregistre un message et le fait livrer en direct aux participants (service temps réel). */
+  async function postMessage(convo: string, members: string[], from: string | null, kind: ChatKind, text: string, data: Record<string, unknown> | null = null) {
+    const row = db.insert(messages).values({ convo, sender: from, kind, text, data, at: now() }).returning().get();
+    const message = toMessage(row);
+    if (from) markRead(from, convo, message.id);
+    await deps.publish("chat.message", { to: members, message });
+    return message;
+  }
+
+  /** Notification de partie dans le chat du groupe (texte traduit par l'interface). */
+  async function systemMessage(groupId: string, key: string, params: Record<string, unknown>) {
+    const g = groupRaw(groupId);
+    if (!g) return null;
+    return postMessage("group:" + groupId, g.members.filter((m) => m.status === "member").map((m) => m.userId), null, "system", key, params);
+  }
+
+  /** Groupe actuel d'un joueur (notifications du chat). */
+  const groupIdOf = (u: string) => membershipOf(u)?.groupId ?? null;
+
   /** Compte supprimé : il quitte son groupe, ses amitiés, demandes, blocages et invitations disparaissent. */
   async function forget(u: string) {
     await leaveGroup(u);
@@ -114,6 +187,8 @@ export function createSocialApp(deps: SocialDeps) {
       tx.delete(friendRequests).where(or(eq(friendRequests.fromId, u), eq(friendRequests.toId, u))).run();
       tx.delete(blocks).where(or(eq(blocks.blocker, u), eq(blocks.blocked, u))).run();
       tx.delete(groupMembers).where(eq(groupMembers.userId, u)).run();
+      tx.delete(messages).where(eq(messages.sender, u)).run();
+      tx.delete(chatReads).where(eq(chatReads.userId, u)).run();
     });
   }
 
@@ -249,13 +324,7 @@ export function createSocialApp(deps: SocialDeps) {
     .post("/group", async ({ caller }) => {
       const me = requireAccount(caller);
       if (membershipOf(me)) fail(409, "already_in_group");
-      const id = crypto.randomUUID();
-      db.transaction((tx) => {
-        tx.insert(groups).values({ id, leader: me, createdAt: now() }).run();
-        tx.insert(groupMembers).values({ groupId: id, userId: me, status: "member", invitedBy: null, at: now() }).run();
-      });
-      await announceGroup(id);
-      return groupInfo(id);
+      return groupInfo(await createGroup(me));
     })
     .post(
       "/group/invite",
@@ -319,6 +388,96 @@ export function createSocialApp(deps: SocialDeps) {
       },
       { body: t.Object({ userId: t.String() }) }
     )
+    // --- Chat ------------------------------------------------------------------------------
+    // Conversations : le chat du groupe, puis les messages privés avec des amis
+    .get("/chat", async ({ caller }): Promise<ChatConversation[]> => {
+      const me = requireAccount(caller);
+      const lastOf = (convo: string) => {
+        const r = db.select().from(messages).where(eq(messages.convo, convo)).orderBy(desc(messages.id)).limit(1).get();
+        return r ? toMessage(r) : null;
+      };
+      const dms = friendIds(me)
+        .map((f) => ({ id: dmId(me, f), peer: f, last: lastOf(dmId(me, f)) }))
+        .filter((c) => c.last);
+      const profiles = Object.fromEntries((await deps.players(dms.map((c) => c.peer))).map((p) => [p.userId, p]));
+      const list: ChatConversation[] = dms
+        .sort((a, b) => b.last!.id - a.last!.id)
+        .map((c) => ({ id: c.id, kind: "dm", peer: profiles[c.peer] ?? null, last: c.last, unread: unreadOf(me, c.id) }));
+      const gid = groupIdOf(me);
+      if (gid) list.unshift({ id: "group:" + gid, kind: "group", peer: null, last: lastOf("group:" + gid), unread: unreadOf(me, "group:" + gid) });
+      return list;
+    })
+    // Messages d'une conversation, du plus ancien au plus récent ; `before` remonte l'historique
+    .get(
+      "/chat/thread",
+      async ({ caller, query }): Promise<ChatThread> => {
+        const me = requireAccount(caller);
+        const acc = convoAccess(query.c, me);
+        if (!acc) fail(404, "convo_not_found");
+        const before = Number(query.before) || 0;
+        const rows = db
+          .select()
+          .from(messages)
+          .where(before ? and(eq(messages.convo, query.c), lt(messages.id, before)) : eq(messages.convo, query.c))
+          .orderBy(desc(messages.id))
+          .limit(CHAT_PAGE + 1)
+          .all();
+        const list = rows.slice(0, CHAT_PAGE).reverse().map(toMessage);
+        const ids = new Set([...acc!.members, ...list.flatMap((m) => [m.from ?? "", String(m.data?.by ?? "")])].filter(Boolean));
+        const readBy = Object.fromEntries(acc!.members.filter((u) => u !== me).map((u) => [u, readUpTo(u, query.c)]));
+        return { messages: list, more: rows.length > CHAT_PAGE, players: await deps.players([...ids]), readBy, canWrite: acc!.canWrite };
+      },
+      { query: t.Object({ c: t.String({ maxLength: 120 }), before: t.Optional(t.String()) }) }
+    )
+    .post(
+      "/chat/send",
+      async ({ caller, body }) => {
+        const me = requireAccount(caller);
+        const acc = convoAccess(body.c, me);
+        if (!acc) fail(404, "convo_not_found");
+        if (!acc!.canWrite) fail(403, "cannot_write", "Tu ne peux plus écrire dans cette conversation.");
+        const text = body.text.trim();
+        if (!text) fail(400, "empty");
+        return postMessage(body.c, acc!.members, me, "text", text.slice(0, CHAT_MAX));
+      },
+      { body: t.Object({ c: t.String({ maxLength: 120 }), text: t.String({ maxLength: 2000 }) }) }
+    )
+    // Conversation lue jusqu'au message `upTo` : non-lus remis à zéro, « Vu » chez l'autre
+    .post(
+      "/chat/read",
+      async ({ caller, body }) => {
+        const me = requireAccount(caller);
+        const acc = convoAccess(body.c, me);
+        if (!acc) fail(404, "convo_not_found");
+        if (body.upTo > readUpTo(me, body.c)) {
+          markRead(me, body.c, body.upTo);
+          await deps.publish("chat.read", { to: acc!.members.filter((u) => u !== me), convo: body.c, by: me, upTo: body.upTo });
+        }
+        return { ok: true };
+      },
+      { body: t.Object({ c: t.String({ maxLength: 120 }), upTo: t.Integer({ minimum: 0 }) }) }
+    )
+    // Inviter un ami à jouer depuis le chat : il est invité dans mon groupe (créé au besoin) et
+    // reçoit une carte « Rejoindre » dans notre conversation
+    .post(
+      "/chat/invite",
+      async ({ caller, body }) => {
+        const me = requireAccount(caller);
+        if (body.userId === me || !areFriends(me, body.userId) || isBlocked(me, body.userId)) fail(403, "not_friend");
+        const gid = groupIdOf(me) ?? (await createGroup(me));
+        const g = groupRaw(gid)!;
+        const there = g.members.find((x) => x.userId === body.userId);
+        if (there?.status === "member") fail(409, "already_member", "Ce joueur est déjà dans ton groupe.");
+        if (!there) {
+          if (g.members.length >= GROUP_MAX) fail(409, "group_full", "Le groupe est complet (6 joueurs).");
+          db.insert(groupMembers).values({ groupId: gid, userId: body.userId, status: "invited", invitedBy: me, at: now() }).run();
+          await deps.publish("group.invite", { groupId: gid, from: me, to: body.userId });
+          await announceGroup(gid);
+        }
+        return postMessage(dmId(me, body.userId), [me, body.userId], me, "invite", "", { groupId: gid });
+      },
+      { body: t.Object({ userId: t.String() }) }
+    )
     .group("/internal", (g) =>
       g
         .use(internalGuard)
@@ -330,5 +489,5 @@ export function createSocialApp(deps: SocialDeps) {
         })
         .post("/friends-of-many", ({ body }) => Object.fromEntries(body.ids.map((id) => [id, friendIds(id)])), { body: t.Object({ ids: t.Array(t.String()) }) })
     );
-  return Object.assign(app, { forget });
+  return Object.assign(app, { forget, systemMessage, groupIdOf });
 }

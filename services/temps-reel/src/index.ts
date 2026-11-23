@@ -1,5 +1,5 @@
 import type { PublicPlayer } from "@loltr/shared";
-import { consume, createRedis, internal, STREAMS, type EventMap } from "@loltr/shared/server";
+import { consume, createRedis, internal, publish, STREAMS, type EventMap } from "@loltr/shared/server";
 import { createTempsReelApp } from "./app";
 import { Hub, type Store } from "./hub";
 
@@ -23,6 +23,7 @@ const hub = new Hub({
     await internal("jeux", "/api/jeux/internal/forfeit", { body: { userId, day, upTo } });
   },
   daily: (userId) => internal("jeux", `/api/jeux/internal/daily/${userId}`),
+  announce: async (groupId, by, context, game) => void (await publish(redis, STREAMS.social, "group.game", { groupId, by, context, game })),
   owns: async (userId, item) => (await internal<{ owns: boolean }>("classement", `/api/classement/internal/owns?userId=${userId}&item=${encodeURIComponent(item)}`)).owns
 });
 
@@ -54,6 +55,13 @@ consume(createRedis(), {
         break;
       case "group.invite":
         hub.notify([d.to], "group.invite", d);
+        break;
+      // Chat : message ou lecture livrés en direct aux participants connectés
+      case "chat.message":
+        hub.notify(d.to, "chat.message", { message: d.message });
+        break;
+      case "chat.read":
+        hub.notify(d.to, "chat.read", { convo: d.convo, by: d.by, upTo: d.upTo });
         break;
       case "group.updated":
         hub.notify(d.members, "group.updated", d);

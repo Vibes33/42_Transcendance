@@ -1,6 +1,7 @@
 import Redis from "ioredis";
 import type { GameContext, GameKey } from "./rules";
 import type { RoundResult } from "./scoring";
+import type { ChatMessage } from "./types";
 
 // Événements entre services, transportés par Redis Streams (un flux par domaine).
 
@@ -27,6 +28,12 @@ export interface EventMap {
   "friend.removed": { a: string; b: string };
   "group.updated": { groupId: string; members: string[]; leader: string; disbanded?: boolean };
   "group.invite": { groupId: string; from: string; to: string };
+  /** social : message de chat, à livrer en direct aux participants (`to`). */
+  "chat.message": { to: string[]; message: ChatMessage };
+  /** social : un participant a lu la conversation jusqu'au message `upTo`. */
+  "chat.read": { to: string[]; convo: string; by: string; upTo: number };
+  /** temps réel : une partie de groupe est lancée (notification dans le chat du groupe). */
+  "group.game": { groupId: string; by: string; context: "defi" | "classique"; game: GameKey | null };
   /** jeux */
   "defi.started": { userId: string; day: string; mode: "solo" | "groupe"; groupSessionId: string | null; games: GameKey[] };
   "round.progress": {

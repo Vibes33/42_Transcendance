@@ -184,6 +184,8 @@ export type WsServerMessage =
 export type WsClientMessage =
   | { type: "presence"; state: Exclude<PresenceState, "offline">; note?: string }
   | { type: "watch"; code: string }
+  /** « En train d'écrire » dans une conversation du chat. */
+  | { type: "typing"; convo: string }
   | { type: "ping" };
 
 /** Ligne du classement du jour d'un mini-jeu. */
@@ -205,4 +207,41 @@ export interface GameLeaderboard {
   total: number;
   rows: GameLeaderRow[];
   me: GameLeaderRow | null;
+}
+
+// --- Chat (messages privés entre amis, chat du groupe) -------------------------------------
+
+/** Conversation : « dm:<id>:<id> » (deux amis, ids triés) ou « group:<id> » (le groupe). */
+export type ChatKind = "text" | "invite" | "system";
+
+export interface ChatMessage {
+  id: number;
+  convo: string;
+  /** Auteur ; null pour un message du site (notification de partie). */
+  from: string | null;
+  kind: ChatKind;
+  /** Texte ; invitation : { groupId } ; système : { key, params } (texte traduit par l'interface). */
+  text: string;
+  data: Record<string, unknown> | null;
+  at: number;
+}
+
+export interface ChatConversation {
+  id: string;
+  kind: "dm" | "group";
+  /** Message privé : l'ami. */
+  peer: PublicPlayer | null;
+  last: ChatMessage | null;
+  unread: number;
+}
+
+export interface ChatThread {
+  messages: ChatMessage[];
+  /** Plus anciens disponibles (bouton « messages précédents »). */
+  more: boolean;
+  players: PublicPlayer[];
+  /** Dernier message lu par chacun des autres participants (accusés de lecture). */
+  readBy: Record<string, number>;
+  /** On peut écrire (ami, pas bloqué, membre du groupe). */
+  canWrite: boolean;
 }

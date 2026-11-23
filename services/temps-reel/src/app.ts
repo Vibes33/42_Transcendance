@@ -30,6 +30,7 @@ export function createTempsReelApp(hub: Hub) {
           return;
         }
         if (msg.type === "watch" && typeof msg.code === "string") hub.watch(msg.code, socket);
+        else if (msg.type === "typing" && socket.userId && typeof msg.convo === "string" && msg.convo.length <= 120) hub.typing(socket.userId, msg.convo).catch(() => {});
         else if (msg.type === "presence" && socket.userId && ["online", "game", "away"].includes(msg.state))
           hub.setPresence(socket.userId, msg.state, String(msg.note ?? "").slice(0, 60));
       },

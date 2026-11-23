@@ -15,7 +15,7 @@ function setup() {
   const call = (path: string, user: string, init: RequestInit = {}) =>
     app.handle(new Request("http://localhost/api/social" + path, { ...init, headers: { "x-user-id": user, "x-user-kind": "user", "content-type": "application/json" } }));
   const post = (path: string, user: string, body: unknown) => call(path, user, { method: "POST", body: JSON.stringify(body) });
-  return { call, post, events };
+  return { app, call, post, events };
 }
 
 describe("social", () => {
@@ -57,3 +57,65 @@ describe("social", () => {
     expect(after.leader).toBe("u2");
   });
 });
+
+describe("chat", () => {
+  async function friends(post: any, a: string, b: string, bName: string) {
+    await post("/friends/request", a, { query: bName });
+    await post("/friends/accept", b, { userId: a });
+  }
+
+  test("messages privés entre amis : envoi, non-lus, lecture, et personne d'autre", async () => {
+    const { call, post, events } = setup();
+    await friends(post, "u1", "u2", "Lina");
+    const c = "dm:u1:u2";
+    const sent = await (await post("/chat/send", "u1", { c, text: "  salut !  " })).json();
+    expect(sent.text).toBe("salut !");
+    expect(events).toContain("chat.message");
+    let list = await (await call("/chat", "u2")).json();
+    expect(list[0]).toMatchObject({ id: c, kind: "dm", unread: 1 });
+    expect(list[0].peer.pseudo).toBe("Ryan");
+    await post("/chat/read", "u2", { c, upTo: sent.id });
+    list = await (await call("/chat", "u2")).json();
+    expect(list[0].unread).toBe(0);
+    // Accusé de lecture côté auteur
+    const thread = await (await call("/chat/thread?c=" + encodeURIComponent(c), "u1")).json();
+    expect(thread.readBy.u2).toBe(sent.id);
+    expect(thread.messages.map((m: any) => m.text)).toEqual(["salut !"]);
+    // Un tiers ne lit ni n'écrit ; un non-ami ne peut pas écrire
+    expect((await call("/chat/thread?c=" + encodeURIComponent(c), "u3")).status).toBe(404);
+    expect((await post("/chat/send", "u1", { c: "dm:u1:u3", text: "hey" })).status).toBe(403);
+    expect((await post("/chat/send", "u1", { c: "dm:u2:u1", text: "ordre faux" })).status).toBe(404);
+  });
+
+  test("bloqué : l'historique reste lisible, on ne peut plus écrire", async () => {
+    const { call, post } = setup();
+    await friends(post, "u1", "u2", "Lina");
+    await post("/chat/send", "u1", { c: "dm:u1:u2", text: "coucou" });
+    await post("/block", "u2", { userId: "u1" });
+    expect((await post("/chat/send", "u1", { c: "dm:u1:u2", text: "encore" })).status).toBe(403);
+    const thread = await (await call("/chat/thread?c=dm%3Au1%3Au2", "u2")).json();
+    expect(thread.canWrite).toBe(false);
+    expect(thread.messages.length).toBe(1);
+  });
+
+  test("invitation à jouer depuis le chat : groupe créé, carte « Rejoindre »", async () => {
+    const { app, call, post } = setup();
+    await friends(post, "u1", "u2", "Lina");
+    const inv = await (await post("/chat/invite", "u1", { userId: "u2" })).json();
+    expect(inv.kind).toBe("invite");
+    const gid = inv.data.groupId;
+    expect((await (await call("/friends", "u2")).json()).invites[0].groupId).toBe(gid);
+    await post("/group/accept", "u2", { groupId: gid });
+    // Chat du groupe : membres seulement, notifications de partie
+    const g = "group:" + gid;
+    expect((await post("/chat/send", "u2", { c: g, text: "on lance ?" })).status).toBe(200);
+    expect((await post("/chat/send", "u3", { c: g, text: "intrus" })).status).toBe(404);
+    await app.systemMessage(gid, "chat.game", { by: "u1", context: "classique", game: "meli" });
+    const thread = await (await call("/chat/thread?c=" + encodeURIComponent(g), "u1")).json();
+    expect(thread.messages.map((m: any) => m.kind)).toEqual(["text", "system"]);
+    expect((await (await call("/chat", "u1")).json())[0]).toMatchObject({ id: g, kind: "group", unread: 2 });
+    // Déjà dans le groupe : pas de seconde invitation
+    expect((await post("/chat/invite", "u1", { userId: "u2" })).status).toBe(409);
+  });
+});
+

@@ -50,6 +50,14 @@ export function createClassementApp(deps: ClassementDeps) {
       const games = projection(db, me, day);
       return { day, games, projectedTotal: Object.values(games).reduce((s, g) => s + g.projected, 0) };
     })
+    // Fiche d'un autre joueur (ouverte depuis le chat) : rang de la saison et série, rien de privé
+    .get("/player/:userId", ({ caller, params }) => {
+      requireAccount(caller);
+      const today = dayKey(now());
+      const season = seasonOf(today, now());
+      const rank = rankOf(db, params.userId, season.number, now());
+      return { rank: { tier: rank.id, division: rank.division, position: rank.position, total: rank.total, points: rank.points }, streak: streakOf(db, params.userId, today) };
+    })
     .get("/me", ({ caller }) => {
       const me = requireSession(caller);
       const today = dayKey(now());

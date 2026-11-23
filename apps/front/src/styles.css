@@ -283,6 +283,23 @@ input::placeholder {
   animation: shake 0.35s ease;
 }
 
+/* « En train d'écrire » dans le chat : trois points qui rebondissent */
+@keyframes typing-dot {
+  0%,
+  60%,
+  100% {
+    transform: none;
+    opacity: 0.5;
+  }
+  30% {
+    transform: translateY(-3px);
+    opacity: 1;
+  }
+}
+.typing-dot {
+  animation: typing-dot 1s ease-in-out infinite;
+}
+
 /* Temps retiré au chrono (−1 s) : surgit à côté du temps, puis monte et s'efface */
 @keyframes timer-delta {
   0% {
