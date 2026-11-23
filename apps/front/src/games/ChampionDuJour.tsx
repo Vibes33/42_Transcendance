@@ -25,9 +25,12 @@ const BG: Record<Code, string> = { g: "var(--cell-ok)", p: "var(--part)", r: "va
 const GLYPH: Record<Code, string> = { g: "✓", p: "≈", r: "✕", u: "↑", d: "↓" };
 const WORD: Record<Code, string> = { g: "correct", p: "partiel", r: "incorrect", u: "le champion est sorti plus tard", d: "le champion est sorti plus tôt" };
 
-/** Retournement des cases d'un essai : une toutes les 0,22 s, 0,45 s chacune (classe `flip`). */
-const FLIP_STEP_MS = 220;
-const FLIP_MS = 450;
+/**
+ * Révélation d'un essai : les cases partent neutres et prennent leur couleur une par une (classe
+ * `cdj-reveal`), une toutes les 0,35 s, en 0,5 s chacune ; le portrait se colore après la dernière.
+ */
+const FLIP_STEP_MS = 350;
+const FLIP_MS = 500;
 /** La fenêtre de fin attend que la dernière case soit retournée, puis une courte pause. */
 const END_AFTER_FLIP_MS = (COLS.length - 1) * FLIP_STEP_MS + FLIP_MS + 600;
 
@@ -51,7 +54,10 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
   const pub = round.public;
   // En démo (tutoriel), le temps est figé au départ de la manche
   const now = flow.demo ? pub.deadline - CDJ_MAX_MS : tick;
-  const [fresh, setFresh] = useState<string | null>(null);
+  // Essai à révéler : le dernier joué depuis l'ouverture de la page. Déduit des essais eux-mêmes,
+  // pour que la ligne soit animée dès son premier affichage (jamais montrée d'un coup en couleurs)
+  const initialTries = useRef(pub.guesses.length);
+  const fresh = pub.guesses.length > initialTries.current ? pub.guesses[pub.guesses.length - 1].champion : null;
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   // Fin de partie sur un essai qui vient d'être joué : la fenêtre attend la fin du retournement
@@ -75,7 +81,7 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
       setError((e as Error).message);
       return null;
     });
-    if (res?.feedback?.champion) setFresh(res.feedback.champion);
+    if (!res) justGuessed.current = false;
     setBusy(false);
   };
 
@@ -132,7 +138,13 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
                   const right = g.codes.every((x) => x === "g");
                   return (
                     <div role="row" key={g.champion} className="grid" style={{ gridTemplateColumns: `repeat(8, ${tile}px)`, gap }}>
-                      <span role="cell" title={c?.names[namesLang]} aria-label={c?.names[namesLang]} className="p-[2px] box-border cut-sm" style={{ height: tile, background: right ? "var(--cell-ok)" : "var(--line)" }}>
+                      <span
+                        role="cell"
+                        title={c?.names[namesLang]}
+                        aria-label={c?.names[namesLang]}
+                        className={`p-[2px] box-border cut-sm ${isFresh && right ? "cdj-reveal-frame" : ""}`}
+                        style={{ height: tile, ["--cell" as string]: right ? "var(--cell-ok)" : "var(--line)", background: "var(--cell)", animationDelay: `${(COLS.length * FLIP_STEP_MS) / 1000}s` }}
+                      >
                         <span className="block w-full h-full overflow-hidden cut-sm bg-surf2">
                           {c && <img src={squareImg(c)} alt="" className="block w-full h-full object-cover" />}
                         </span>
@@ -142,15 +154,15 @@ export function ChampionDuJour({ round, act, flow, groupSize, namesLang }: GameP
                           key={i}
                           role="cell"
                           aria-label={`${t(COLS[i])} : ${vals[i]}, ${t(WORD[code])}`}
-                          className={`relative flex items-center justify-center p-1 box-border overflow-hidden cut-sm text-white font-bold leading-[1.15] text-center ${isFresh ? "flip" : ""}`}
-                          style={{ height: tile, background: BG[code], fontSize: cellFont, overflowWrap: "anywhere", animationDelay: isFresh ? `${(i * FLIP_STEP_MS) / 1000}s` : "0s" }}
+                          className={`relative flex items-center justify-center p-1 box-border overflow-hidden cut-sm text-white font-bold leading-[1.15] text-center ${isFresh ? "cdj-reveal" : ""}`}
+                          style={{ height: tile, ["--cell" as string]: BG[code], background: "var(--cell)", fontSize: cellFont, overflowWrap: "anywhere", animationDelay: isFresh ? `${(i * FLIP_STEP_MS) / 1000}s` : "0s" }}
                         >
                           {(code === "u" || code === "d") && (
-                            <svg viewBox="0 0 24 24" aria-hidden="true" className="absolute inset-1.5 opacity-[.28]" style={{ width: "calc(100% - 12px)", height: "calc(100% - 12px)", transform: code === "d" ? "rotate(180deg)" : "none" }}>
+                            <svg viewBox="0 0 24 24" aria-hidden="true" className={`absolute inset-1.5 opacity-[.28] ${isFresh ? "cdj-reveal-mark" : ""}`} style={{ width: "calc(100% - 12px)", height: "calc(100% - 12px)", transform: code === "d" ? "rotate(180deg)" : "none", animationDelay: `${(i * FLIP_STEP_MS) / 1000}s` }}>
                               <path d="M12 2l9 10h-5.5v10h-7V12H3z" fill="#FFFFFF" />
                             </svg>
                           )}
-                          <span aria-hidden="true" className="absolute top-[3px] right-[5px] text-[11px] opacity-80">
+                          <span aria-hidden="true" className={`absolute top-[3px] right-[5px] text-[11px] opacity-80 ${isFresh ? "cdj-reveal-mark" : ""}`} style={{ animationDelay: `${(i * FLIP_STEP_MS) / 1000}s` }}>
                             {GLYPH[code]}
                           </span>
                           <span className="relative">{vals[i]}</span>

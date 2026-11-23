@@ -22,7 +22,7 @@ import { StreamCard } from "./Stream";
 type Ctx = "defi" | "classique" | "streamer";
 
 /** Délai minimal entre la fin de ma manche et le récap de groupe (fin de l'animation du jeu). */
-const RECAP_DELAY_MS = 2500;
+const RECAP_DELAY_MS = 3500;
 
 /** Une autre partie (nouvelle session de groupe, autre jeu) repart d'une page neuve, sans état de la précédente. */
 export function Partie() {
